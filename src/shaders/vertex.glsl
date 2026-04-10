@@ -6,24 +6,18 @@ in vec2 texCoord;
 out vec2 textureCoord;
 
 uniform mat4 projection;
-uniform vec2 resolution;
-uniform vec2 dragPosition;
-uniform float zoomLevel;
+uniform vec2 translate;
+uniform float scale;
 
 void main()
 {
   textureCoord = texCoord;
 
-  /* add half the resolution so that 0,0 drag ends up at the origin in the
-   * centre of the screen before converting to normalised device coords */
-  vec2 dragPos = dragPosition + (resolution / 2.0);
-  dragPos = (2.0 * dragPos - resolution) / resolution;
+  mat4 transformation = mat4(1.0);
+  transformation[0][0] = scale;
+  transformation[1][1] = scale;
+  transformation[3][0] = translate.x;
+  transformation[3][1] = translate.y;
 
-  mat4 transform = mat4(1.0);
-  transform[0][0] = zoomLevel;
-  transform[1][1] = zoomLevel;
-  transform[3][0] = dragPos.x;
-  transform[3][1] = dragPos.y;
-
-  gl_Position = projection * transform * vec4(posCoord, 0.0, 1.0);
+  gl_Position = projection * transformation * vec4(posCoord, 0.0, 1.0);
 }

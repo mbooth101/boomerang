@@ -37,7 +37,7 @@ struct _BoomerangCanvas
 
   char *filename;
 
-  int scale_factor;
+  int scale_factor; /* UI scale factor from GTK */
 
   double drag_offset[2];
   double drag_total[2];
@@ -50,11 +50,13 @@ struct _BoomerangCanvas
   GLuint vbo;
 
   /* shader uniforms */
-  GLint debugging;
   GLfloat projection[16];
-  GLfloat resolution[2];
-  GLfloat pointer[2];
+  GLfloat translate[2];
+  GLfloat scale;
+  GLfloat resolution[2]; /* size of the viewport */
+  GLfloat pointer[2];    /* pointer location in viewport coordinates */
   GLint flashlight_enabled;
+  GLint debugging;
 
   /* animation state */
   Animatable flashlight_radius;
@@ -195,6 +197,9 @@ init_rendering (GtkWidget *widget, GError **error)
   canvas->flashlight_enabled = 0;
   canvas->flashlight_radius = (Animatable){ .value = 0.3, .start = 0.3, .target = 0.3 };
   canvas->zoom_level = (Animatable){ .value = 1.0, .start = 1.0, .target = 1.0 };
+
+  canvas->scale = 1;
+  canvas->translate[0] = canvas->translate[1] = 0;
 
   /* initialise shader program */
 
@@ -362,7 +367,7 @@ canvas_motion (GtkEventControllerMotion *controller, double x, double y, gpointe
 {
   BoomerangCanvas *canvas = BOOMERANG_CANVAS (data);
 
-  /* use the scale factor to convert from widget coordinates to frame buffer coordinates */
+  /* use the UI scale factor to convert from widget coordinates to viewport coordinates */
   canvas->pointer[0] = x * canvas->scale_factor;
   canvas->pointer[1] = y * canvas->scale_factor;
 
@@ -463,10 +468,11 @@ canvas_resize (GtkGLArea *widget, int width, int height)
 {
   BoomerangCanvas *canvas = BOOMERANG_CANVAS (widget);
 
+  /* store the viewport resolution for later */
   canvas->resolution[0] = width;
   canvas->resolution[1] = height;
 
-  /* this the same scale factor used by the underlying gl area widget to determine the size of the frame buffers,
+  /* this the same UI scale factor used by the underlying gl area widget to determine the size of the viewport,
    * and therefore the dimensions passed into this function */
   canvas->scale_factor = gtk_widget_get_scale_factor (GTK_WIDGET (widget));
 
@@ -512,15 +518,14 @@ canvas_render (GtkGLArea *widget, GdkGLContext *context)
   GLint projection_loc = glGetUniformLocation (canvas->program, "projection");
   glUniformMatrix4fv (projection_loc, 1, GL_FALSE, &canvas->projection[0]);
 
+  GLint translate_loc = glGetUniformLocation (canvas->program, "translate");
+  glUniform2f (translate_loc, canvas->translate[0], canvas->translate[1]);
+
+  GLint scale_loc = glGetUniformLocation (canvas->program, "scale");
+  glUniform1f (scale_loc, canvas->scale);
+
   GLint resolution_loc = glGetUniformLocation (canvas->program, "resolution");
   glUniform2f (resolution_loc, canvas->resolution[0], canvas->resolution[1]);
-
-  GLint drag_pos_loc = glGetUniformLocation (canvas->program, "dragPosition");
-  glUniform2f (drag_pos_loc, canvas->drag_total[0] + canvas->drag_offset[0],
-               canvas->drag_total[1] + canvas->drag_offset[1]);
-
-  GLint zoom_level_loc = glGetUniformLocation (canvas->program, "zoomLevel");
-  glUniform1f (zoom_level_loc, canvas->zoom_level.value);
 
   GLint pointer_loc = glGetUniformLocation (canvas->program, "pointer");
   glUniform2f (pointer_loc, canvas->pointer[0], canvas->pointer[1]);
