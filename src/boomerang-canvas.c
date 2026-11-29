@@ -40,7 +40,6 @@ struct _BoomerangCanvas
   int scale_factor; /* UI scale factor from GTK */
 
   double drag_offset[2];
-  double drag_total[2];
 
   bool flashlight_zoom;
 
@@ -195,8 +194,8 @@ init_rendering (GtkWidget *widget, GError **error)
 
   canvas->flashlight_zoom = false;
   canvas->flashlight_enabled = 0;
-  canvas->flashlight_radius = (Animatable){ .value = 0.3, .start = 0.3, .target = 0.3 };
-  canvas->zoom_level = (Animatable){ .value = 1.0, .start = 1.0, .target = 1.0 };
+//  canvas->flashlight_radius = (Animatable){ .value = 0.3, .start = 0.3, .target = 0.3 };
+  //canvas->zoom_level = (Animatable){ .value = 1.0, .start = 1.0, .target = 1.0 };
 
   canvas->scale = 1;
   canvas->translate[0] = canvas->translate[1] = 0;
@@ -234,87 +233,112 @@ init_rendering (GtkWidget *widget, GError **error)
   glEnableVertexAttribArray (texcoord);
 }
 
-static double
-ease_out_cubic (double timestep)
-{
-  /* cubic easing curve gives fast initial motion and slows down towards the finish */
-  return 1 - pow (1 - timestep, 3);
-}
+// static double
+// ease_out_cubic (double timestep)
+//{
+/* cubic easing curve gives fast initial motion and slows down towards the finish */
+//  return 1 - pow (1 - timestep, 3);
+//}
 
 static void canvas_drag_end (GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer data);
 
-static gboolean
-canvas_animate_value (GtkWidget *widget, GdkFrameClock *frame_clock, gpointer data)
+/* static gboolean */
+/* canvas_animate_value (GtkWidget *widget, GdkFrameClock *frame_clock, gpointer data) */
+/* { */
+/*   Animatable *animation = (Animatable *)data; */
+
+/*   gboolean done = G_SOURCE_REMOVE; */
+
+/* calculate the time since last frame and add it to the accumulated time since the start of the animation */
+/*   int64_t current_time = gdk_frame_clock_get_frame_time (frame_clock); */
+/*   double delta_seconds = 0.0; */
+/*   if (animation->last_time > 0) */
+/*     { */
+/*       delta_seconds = (current_time - animation->last_time) / 1000000.0; */
+/*     } */
+/*   animation->last_time = current_time; */
+/*   animation->accum_seconds += delta_seconds; */
+
+/*   if (animation->accum_seconds < 0.5) */
+/*     { */
+/*       float direction = animation->target > animation->value ? 1.0 : -1.0; */
+/*       float difference = fabsf (animation->target - animation->start); */
+/*       float progress = difference * ease_out_cubic (animation->accum_seconds * 2) * direction; */
+
+/*       animation->value = animation->start + progress; */
+
+/*       done = G_SOURCE_CONTINUE; */
+/*     } */
+/*   else */
+/*     { */
+/* animation has finished */
+/*       animation->value = animation->target; */
+/*       animation->last_time = 0; */
+/*     } */
+
+/* ensure the drag limits are respected when we zoom out */
+/*   canvas_drag_end (NULL, 0, 0, widget); */
+
+/*   gtk_gl_area_queue_render (GTK_GL_AREA (widget)); */
+/*   return done; */
+/* } */
+
+/* static void */
+/* canvas_animate_value_end (gpointer data) */
+/* { */
+/*   Animatable *animation = (Animatable *)data; */
+/*   animation->id = 0; */
+/* } */
+
+static double
+canvas_clamp_translation (BoomerangCanvas *canvas, double translation)
 {
-  Animatable *animation = (Animatable *)data;
-
-  gboolean done = G_SOURCE_REMOVE;
-
-  /* calculate the time since last frame and add it to the accumulated time since the start of the animation */
-  int64_t current_time = gdk_frame_clock_get_frame_time (frame_clock);
-  double delta_seconds = 0.0;
-  if (animation->last_time > 0)
-    {
-      delta_seconds = (current_time - animation->last_time) / 1000000.0;
-    }
-  animation->last_time = current_time;
-  animation->accum_seconds += delta_seconds;
-
-  if (animation->accum_seconds < 0.5)
-    {
-      float direction = animation->target > animation->value ? 1.0 : -1.0;
-      float difference = fabsf (animation->target - animation->start);
-      float progress = difference * ease_out_cubic (animation->accum_seconds * 2) * direction;
-
-      animation->value = animation->start + progress;
-
-      done = G_SOURCE_CONTINUE;
-    }
-  else
-    {
-      /* animation has finished */
-      animation->value = animation->target;
-      animation->last_time = 0;
-    }
-
-  /* ensure the drag limits are respected when we zoom out */
-  canvas_drag_end (NULL, 0, 0, widget);
-
-  gtk_gl_area_queue_render (GTK_GL_AREA (widget));
-  return done;
+  double limit = fmax (canvas->scale - 1.0, 0.0);
+  return fmin (fmax (translation, -limit), limit);
 }
 
 static void
-canvas_animate_value_end (gpointer data)
+canvas_zoom (BoomerangCanvas *canvas, float direction)
 {
-  Animatable *animation = (Animatable *)data;
-  animation->id = 0;
-}
+  /* get mouse position in normalised device space (i.e. such that the viewport spans -1 to 1) */
+  float mouse_pos[2];
+  mouse_pos[0] = (2.0f * canvas->pointer[0] / canvas->resolution[0]) - 1.0f;
+  mouse_pos[1] = (2.0f * canvas->pointer[1] / canvas->resolution[1]) - 1.0f;
 
-static void
-canvas_zoom (BoomerangCanvas *canvas, int direction)
-{
-  Animatable *animation = &canvas->zoom_level;
-  float min = 1.0;
-  float max = 10.0;
-  if (canvas->flashlight_zoom)
-    {
-      min = 0.05;
-      animation = &canvas->flashlight_radius;
-    }
+  /* get mouse position in screenshot space (i.e. such that the screenshot spans -1 to 1) */
+  float image_pos[2];
+  image_pos[0] = (mouse_pos[0] - canvas->translate[0]) / canvas->scale;
+  image_pos[1] = (mouse_pos[1] - canvas->translate[1]) / canvas->scale;
 
-  float increment = animation->value * 0.1;
-  animation->accum_seconds = 0;
-  animation->start = animation->value;
-  animation->target += increment * direction;
-  animation->target = fmaxf (animation->target, min);
-  animation->target = fminf (animation->target, max);
+  /* Animatable *animation = &canvas->zoom_level; */
+  /* float min = 1.0; */
+  /* float max = 10.0; */
+  /* if (canvas->flashlight_zoom) */
+  /*   { */
+  /*     min = 0.05; */
+  /*     animation = &canvas->flashlight_radius; */
+  /*   } */
 
-  if (!animation->id && animation->target != animation->start)
-    {
-      animation->id = gtk_widget_add_tick_callback (GTK_WIDGET (canvas), canvas_animate_value, animation,
-                                                    canvas_animate_value_end);
-    }
+  /* apply the zoom factor, limiting how far we can zoom in or out */
+  float factor = 1.0 + (0.1 * direction);
+  canvas->scale = fminf (fmaxf (canvas->scale * factor, 1.0f), 10.0f);
+
+  /* update translation so the same point of the screenshot stays under the mouse */
+  canvas->translate[0] = canvas_clamp_translation (canvas, mouse_pos[0] - (image_pos[0] * canvas->scale));
+  canvas->translate[1] = canvas_clamp_translation (canvas, mouse_pos[1] - (image_pos[1] * canvas->scale));
+
+  /* float increment = animation->value * 0.1; */
+  /* animation->accum_seconds = 0; */
+  /* animation->start = animation->value; */
+  /* animation->target += increment * direction; */
+  /* animation->target = fmaxf (animation->target, min); */
+  /* animation->target = fminf (animation->target, max); */
+
+  /* if (!animation->id && animation->target != animation->start) */
+  /*   { */
+  /*     animation->id = gtk_widget_add_tick_callback (GTK_WIDGET (canvas), canvas_animate_value, animation, */
+  /*                                                   canvas_animate_value_end); */
+  /*   } */
 }
 
 static gboolean
@@ -382,21 +406,16 @@ canvas_drag_update (GtkGestureDrag *gesture, double offset_x, double offset_y, g
 {
   BoomerangCanvas *canvas = BOOMERANG_CANVAS (data);
 
-  canvas->drag_offset[0] = offset_x * canvas->scale_factor;
-  canvas->drag_offset[1] = offset_y * canvas->scale_factor * -1.0;
+  /* use the UI scale factor to convert from widget offset to viewport offset,
+   * and inverting the y-axis accordingly */
+  canvas->drag_offset[0] = 2.0 * offset_x * canvas->scale_factor / canvas->resolution[0];
+  canvas->drag_offset[1] = -2.0 * offset_y * canvas->scale_factor / canvas->resolution[1];
 
   /* clamp dragging so we can't pull the edge of the screenshot in from the edge of the screen */
   for (int i = 0; i < 2; i++)
     {
-      double limit = (canvas->resolution[i] * canvas->zoom_level.value - canvas->resolution[i]) / 2.0;
-      double proposed = canvas->drag_total[i] + canvas->drag_offset[i];
-      if (fabs (proposed) > limit)
-        {
-          if (proposed > 0)
-            canvas->drag_offset[i] = limit - canvas->drag_total[i];
-          else
-            canvas->drag_offset[i] = -limit - canvas->drag_total[i];
-        }
+      double proposed = canvas->translate[i] + canvas->drag_offset[i];
+      canvas->drag_offset[i] = canvas_clamp_translation (canvas, proposed) - canvas->translate[i];
     }
 
   gtk_gl_area_queue_render (GTK_GL_AREA (data));
@@ -409,8 +428,8 @@ canvas_drag_end (GtkGestureDrag *gesture, double offset_x, double offset_y, gpoi
 
   canvas_drag_update (gesture, offset_x, offset_y, data);
 
-  canvas->drag_total[0] += canvas->drag_offset[0];
-  canvas->drag_total[1] += canvas->drag_offset[1];
+  canvas->translate[0] += canvas->drag_offset[0];
+  canvas->translate[1] += canvas->drag_offset[1];
   canvas->drag_offset[0] = 0.0;
   canvas->drag_offset[1] = 0.0;
 }
@@ -519,7 +538,8 @@ canvas_render (GtkGLArea *widget, GdkGLContext *context)
   glUniformMatrix4fv (projection_loc, 1, GL_FALSE, &canvas->projection[0]);
 
   GLint translate_loc = glGetUniformLocation (canvas->program, "translate");
-  glUniform2f (translate_loc, canvas->translate[0], canvas->translate[1]);
+  glUniform2f (translate_loc, canvas->translate[0] + canvas->drag_offset[0],
+               canvas->translate[1] + canvas->drag_offset[1]);
 
   GLint scale_loc = glGetUniformLocation (canvas->program, "scale");
   glUniform1f (scale_loc, canvas->scale);
