@@ -18,18 +18,9 @@
 
 #include "boomerang-canvas.h"
 
-#include <epoxy/gl.h>
+#include "boomerang-animatable.h"
 
-typedef struct _Animatable Animatable;
-struct _Animatable
-{
-  guint id;
-  GLfloat value;
-  GLfloat start;
-  GLfloat target;
-  double accum_seconds;
-  int64_t last_time;
-};
+#include <epoxy/gl.h>
 
 struct _BoomerangCanvas
 {
@@ -58,8 +49,10 @@ struct _BoomerangCanvas
   GLint debugging;
 
   /* animation state */
-  Animatable flashlight_radius;
-  Animatable zoom_level;
+  BoomerangAnimatable *flashlight_radius;
+  BoomerangAnimatable *zoom_level;
+  float zoom_anchor_mouse[2]; /* mouse position in normalised device space when the zoom started */
+  float zoom_anchor_image[2]; /* screenshot position under the mouse when the zoom started */
 };
 
 G_DEFINE_FINAL_TYPE (BoomerangCanvas, boomerang_canvas, GTK_TYPE_GL_AREA)
@@ -180,6 +173,36 @@ create_texture (const char *texture_path, GError **error)
   return texture;
 }
 
+static double
+canvas_clamp_translation (BoomerangCanvas *canvas, double translation)
+{
+  double limit = fmax (canvas->scale - 1.0, 0.0);
+  return fmin (fmax (translation, -limit), limit);
+}
+
+static void
+canvas_zoom_changed (BoomerangAnimatable *zoom, gpointer data)
+{
+  BoomerangCanvas *canvas = BOOMERANG_CANVAS (data);
+
+  canvas->scale = boomerang_animatable_get_value (zoom);
+
+  /* update translation so the same point of the screenshot stays under the mouse */
+  for (int i = 0; i < 2; i++)
+    {
+      double translation = canvas->zoom_anchor_mouse[i] - (canvas->zoom_anchor_image[i] * canvas->scale);
+      canvas->translate[i] = canvas_clamp_translation (canvas, translation);
+    }
+
+  gtk_gl_area_queue_render (GTK_GL_AREA (data));
+}
+
+static void
+canvas_flashlight_changed (BoomerangAnimatable *radius, gpointer data)
+{
+  gtk_gl_area_queue_render (GTK_GL_AREA (data));
+}
+
 static void
 init_rendering (GtkWidget *widget, GError **error)
 {
@@ -194,8 +217,10 @@ init_rendering (GtkWidget *widget, GError **error)
 
   canvas->flashlight_zoom = false;
   canvas->flashlight_enabled = 0;
-//  canvas->flashlight_radius = (Animatable){ .value = 0.3, .start = 0.3, .target = 0.3 };
-  //canvas->zoom_level = (Animatable){ .value = 1.0, .start = 1.0, .target = 1.0 };
+  canvas->flashlight_radius = boomerang_animatable_new (widget, 0.3, 0.05, 10.0);
+  canvas->zoom_level = boomerang_animatable_new (widget, 1.0, 1.0, 10.0);
+  g_signal_connect (canvas->flashlight_radius, "value-changed", G_CALLBACK (canvas_flashlight_changed), canvas);
+  g_signal_connect (canvas->zoom_level, "value-changed", G_CALLBACK (canvas_zoom_changed), canvas);
 
   canvas->scale = 1;
   canvas->translate[0] = canvas->translate[1] = 0;
@@ -233,112 +258,30 @@ init_rendering (GtkWidget *widget, GError **error)
   glEnableVertexAttribArray (texcoord);
 }
 
-// static double
-// ease_out_cubic (double timestep)
-//{
-/* cubic easing curve gives fast initial motion and slows down towards the finish */
-//  return 1 - pow (1 - timestep, 3);
-//}
-
-static void canvas_drag_end (GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer data);
-
-/* static gboolean */
-/* canvas_animate_value (GtkWidget *widget, GdkFrameClock *frame_clock, gpointer data) */
-/* { */
-/*   Animatable *animation = (Animatable *)data; */
-
-/*   gboolean done = G_SOURCE_REMOVE; */
-
-/* calculate the time since last frame and add it to the accumulated time since the start of the animation */
-/*   int64_t current_time = gdk_frame_clock_get_frame_time (frame_clock); */
-/*   double delta_seconds = 0.0; */
-/*   if (animation->last_time > 0) */
-/*     { */
-/*       delta_seconds = (current_time - animation->last_time) / 1000000.0; */
-/*     } */
-/*   animation->last_time = current_time; */
-/*   animation->accum_seconds += delta_seconds; */
-
-/*   if (animation->accum_seconds < 0.5) */
-/*     { */
-/*       float direction = animation->target > animation->value ? 1.0 : -1.0; */
-/*       float difference = fabsf (animation->target - animation->start); */
-/*       float progress = difference * ease_out_cubic (animation->accum_seconds * 2) * direction; */
-
-/*       animation->value = animation->start + progress; */
-
-/*       done = G_SOURCE_CONTINUE; */
-/*     } */
-/*   else */
-/*     { */
-/* animation has finished */
-/*       animation->value = animation->target; */
-/*       animation->last_time = 0; */
-/*     } */
-
-/* ensure the drag limits are respected when we zoom out */
-/*   canvas_drag_end (NULL, 0, 0, widget); */
-
-/*   gtk_gl_area_queue_render (GTK_GL_AREA (widget)); */
-/*   return done; */
-/* } */
-
-/* static void */
-/* canvas_animate_value_end (gpointer data) */
-/* { */
-/*   Animatable *animation = (Animatable *)data; */
-/*   animation->id = 0; */
-/* } */
-
-static double
-canvas_clamp_translation (BoomerangCanvas *canvas, double translation)
-{
-  double limit = fmax (canvas->scale - 1.0, 0.0);
-  return fmin (fmax (translation, -limit), limit);
-}
-
 static void
 canvas_zoom (BoomerangCanvas *canvas, float direction)
 {
+  float factor = 1.0 + (0.1 * direction);
+
+  /* holding ctrl resizes the flashlight instead of zooming the screenshot */
+  if (canvas->flashlight_zoom)
+    {
+      BoomerangAnimatable *radius = canvas->flashlight_radius;
+      boomerang_animatable_start (radius, boomerang_animatable_get_target (radius) * factor);
+      return;
+    }
+
   /* get mouse position in normalised device space (i.e. such that the viewport spans -1 to 1) */
-  float mouse_pos[2];
-  mouse_pos[0] = (2.0f * canvas->pointer[0] / canvas->resolution[0]) - 1.0f;
-  mouse_pos[1] = (2.0f * canvas->pointer[1] / canvas->resolution[1]) - 1.0f;
+  canvas->zoom_anchor_mouse[0] = (2.0f * canvas->pointer[0] / canvas->resolution[0]) - 1.0f;
+  canvas->zoom_anchor_mouse[1] = (2.0f * canvas->pointer[1] / canvas->resolution[1]) - 1.0f;
 
   /* get mouse position in screenshot space (i.e. such that the screenshot spans -1 to 1) */
-  float image_pos[2];
-  image_pos[0] = (mouse_pos[0] - canvas->translate[0]) / canvas->scale;
-  image_pos[1] = (mouse_pos[1] - canvas->translate[1]) / canvas->scale;
+  canvas->zoom_anchor_image[0] = (canvas->zoom_anchor_mouse[0] - canvas->translate[0]) / canvas->scale;
+  canvas->zoom_anchor_image[1] = (canvas->zoom_anchor_mouse[1] - canvas->translate[1]) / canvas->scale;
 
-  /* Animatable *animation = &canvas->zoom_level; */
-  /* float min = 1.0; */
-  /* float max = 10.0; */
-  /* if (canvas->flashlight_zoom) */
-  /*   { */
-  /*     min = 0.05; */
-  /*     animation = &canvas->flashlight_radius; */
-  /*   } */
-
-  /* apply the zoom factor, limiting how far we can zoom in or out */
-  float factor = 1.0 + (0.1 * direction);
-  canvas->scale = fminf (fmaxf (canvas->scale * factor, 1.0f), 10.0f);
-
-  /* update translation so the same point of the screenshot stays under the mouse */
-  canvas->translate[0] = canvas_clamp_translation (canvas, mouse_pos[0] - (image_pos[0] * canvas->scale));
-  canvas->translate[1] = canvas_clamp_translation (canvas, mouse_pos[1] - (image_pos[1] * canvas->scale));
-
-  /* float increment = animation->value * 0.1; */
-  /* animation->accum_seconds = 0; */
-  /* animation->start = animation->value; */
-  /* animation->target += increment * direction; */
-  /* animation->target = fmaxf (animation->target, min); */
-  /* animation->target = fminf (animation->target, max); */
-
-  /* if (!animation->id && animation->target != animation->start) */
-  /*   { */
-  /*     animation->id = gtk_widget_add_tick_callback (GTK_WIDGET (canvas), canvas_animate_value, animation, */
-  /*                                                   canvas_animate_value_end); */
-  /*   } */
+  /* scale from the target rather than the current value, so that rapid zooming accumulates */
+  BoomerangAnimatable *zoom = canvas->zoom_level;
+  boomerang_animatable_start (zoom, boomerang_animatable_get_target (zoom) * factor);
 }
 
 static gboolean
@@ -480,6 +423,9 @@ canvas_unrealize (GtkWidget *widget)
     glDeleteTextures (1, &canvas->texture);
   if (canvas->program)
     glDeleteProgram (canvas->program);
+
+  g_clear_object (&canvas->flashlight_radius);
+  g_clear_object (&canvas->zoom_level);
 }
 
 static void
@@ -554,7 +500,7 @@ canvas_render (GtkGLArea *widget, GdkGLContext *context)
   glUniform1i (fenabled_loc, canvas->flashlight_enabled);
 
   GLint fradius_loc = glGetUniformLocation (canvas->program, "fradius");
-  glUniform1f (fradius_loc, canvas->flashlight_radius.value);
+  glUniform1f (fradius_loc, boomerang_animatable_get_value (canvas->flashlight_radius));
 
   /* below here uniforms used only for shader debugging */
 
@@ -562,10 +508,10 @@ canvas_render (GtkGLArea *widget, GdkGLContext *context)
   glUniform1i (debugging_loc, canvas->debugging);
 
   GLint fradius_start_loc = glGetUniformLocation (canvas->program, "fradiusStart");
-  glUniform1f (fradius_start_loc, canvas->flashlight_radius.start);
+  glUniform1f (fradius_start_loc, boomerang_animatable_get_start (canvas->flashlight_radius));
 
   GLint fradius_target_loc = glGetUniformLocation (canvas->program, "fradiusTarget");
-  glUniform1f (fradius_target_loc, canvas->flashlight_radius.target);
+  glUniform1f (fradius_target_loc, boomerang_animatable_get_target (canvas->flashlight_radius));
 
   glDrawArrays (GL_TRIANGLES, 0, 6);
 
@@ -596,4 +542,3 @@ boomerang_canvas_set_filename (BoomerangCanvas *canvas, const char *filename)
 
   canvas->filename = g_strdup (filename);
 }
-

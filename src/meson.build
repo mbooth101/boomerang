@@ -1,5 +1,6 @@
 boomerang_sources = [
   'main.c',
+  'boomerang-animatable.c',
   'boomerang-application.c',
   'boomerang-canvas.c',
   'boomerang-screenshot.c',
