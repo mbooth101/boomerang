@@ -1,0 +1,37 @@
+pipeline {
+  agent none
+
+  stages {
+    stage('Build') {
+      matrix {
+        axes {
+          axis {
+            name 'FEDORA'
+            values 'latest', 'rawhide'
+          }
+        }
+
+        agent { label "fedora-${FEDORA}" }
+
+        stages {
+          stage('Install dependencies') {
+            steps {
+              sh 'ci/install-deps.sh'
+            }
+          }
+          stage('Compile and install') {
+            steps {
+              sh '''
+                rm -rf _build _dest
+                meson setup _build
+                meson compile -C _build
+                DESTDIR="$PWD/_dest" meson install -C _build
+                glib-compile-schemas --strict --dry-run extension/data
+              '''
+            }
+          }
+        }
+      }
+    }
+  }
+}
