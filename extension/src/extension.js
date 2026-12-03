@@ -106,6 +106,7 @@ const Indicator = GObject.registerClass(
 
     async do_boomerang() {
       if (this._cancellable == null) {
+        this._cancellable = new Gio.Cancellable();
         this._show_active();
 
         let [tempFile, stream] = Gio.File.new_tmp("boomerang-XXXXXX");
@@ -114,7 +115,6 @@ const Indicator = GObject.registerClass(
         await screenshot.screenshot(false, stream.get_output_stream());
         stream.close(null);
 
-        this._cancellable = new Gio.Cancellable();
         executeBoomerang(this._filename,
           () => {
             this._show_deactive();
