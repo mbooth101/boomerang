@@ -1,0 +1,39 @@
+pipeline {
+  agent none
+
+  stages {
+    stage('Build') {
+      matrix {
+        axes {
+          axis {
+            // Fedora 43 = GNOME 49, Fedora 44 = GNOME 50, Fedora 45 = GNOME 51
+            name 'FEDORA'
+            values '43', '44', '45'
+          }
+        }
+
+        agent { label 'default-container' }
+
+        stages {
+          stage('Compile and install') {
+            steps {
+              script {
+                // a distinct image tag per Fedora release so they don't blat each other
+                def image = docker.build("boomerang:f${FEDORA}", "--build-arg FEDORA_VERSION=${FEDORA} ci")
+                image.inside {
+                  sh '''
+                    rm -rf _build _dest
+                    meson setup _build
+                    meson compile -C _build
+                    DESTDIR="$PWD/_dest" meson install -C _build
+                    glib-compile-schemas --strict --dry-run extension/data
+                  '''
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
