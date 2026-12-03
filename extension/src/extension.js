@@ -18,6 +18,7 @@
 
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
+import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
@@ -110,15 +111,22 @@ const Indicator = GObject.registerClass(
         this._show_active();
 
         let [tempFile, stream] = Gio.File.new_tmp("boomerang-XXXXXX");
-        this._filename = tempFile.get_path();
         const screenshot = new Shell.Screenshot();
         await screenshot.screenshot(false, stream.get_output_stream());
         stream.close(null);
 
-        executeBoomerang(this._filename,
+        executeBoomerang(tempFile.get_path(),
           () => {
             this._show_deactive();
             this._cancellable = null;
+            // Ensure the screenshot is cleaned up when we're done with it
+            tempFile.delete_async(GLib.PRIORITY_DEFAULT, null, (f, res) => {
+              try {
+                f.delete_finish(res);
+              } catch (e) {
+                console.error(e);
+              }
+            });
           }, this._cancellable);
       } else {
         this._cancellable.cancel();
