@@ -295,7 +295,7 @@ canvas_scroll (GtkEventControllerScroll *controller, gdouble dx, gdouble dy, gpo
   return TRUE;
 }
 
-static void
+static gboolean
 canvas_key_pressed (GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state,
                     gpointer data)
 {
@@ -303,20 +303,25 @@ canvas_key_pressed (GtkEventControllerKey *controller, guint keyval, guint keyco
 
   /* holding ctrl zooms the flashlight area instead of the screenshot */
   if (keyval == GDK_KEY_Control_L || keyval == GDK_KEY_Control_R)
-    canvas->flashlight_zoom = true;
+    {
+      canvas->flashlight_zoom = true;
+      /* returning false after handling CTRL allows other handlers to handle other shortcut combos */
+      return FALSE;
+    }
 
   if (keyval == GDK_KEY_f)
     canvas->flashlight_enabled = canvas->flashlight_enabled ? 0 : 1;
-
-  if (keyval == GDK_KEY_equal || keyval == GDK_KEY_plus)
+  else if (keyval == GDK_KEY_equal || keyval == GDK_KEY_plus)
     canvas_zoom (canvas, 1);
-  if (keyval == GDK_KEY_minus || keyval == GDK_KEY_underscore)
+  else if (keyval == GDK_KEY_minus || keyval == GDK_KEY_underscore)
     canvas_zoom (canvas, -1);
-
-  if (keyval == GDK_KEY_F12)
+  else if (keyval == GDK_KEY_F12)
     canvas->debugging = canvas->debugging ? 0 : 1;
+  else
+    return FALSE;
 
   gtk_gl_area_queue_render (GTK_GL_AREA (data));
+  return TRUE;
 }
 
 static void
